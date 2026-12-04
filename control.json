@@ -2,5 +2,6 @@
   "call": true,
   "copy": true,
   "ticket": true,
-  "paste": true
+  "paste": true,
+  "ticketTab": true
 }
