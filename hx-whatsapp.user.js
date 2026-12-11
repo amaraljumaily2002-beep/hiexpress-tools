@@ -1,23 +1,4 @@
-// ==UserScript==
-// @name         HX - عميل واتساب (مستقل)
-// @namespace    hx-whatsapp-local
-// @version      1.0
-// @description  زر "عميل واتساب" في مراجعة الحالة: يجهّز رسالة الطلب والصورة في كروب العميل
-// @match        https://admin.hi-express.co/*
-// @match        https://web.whatsapp.com/*
-// @run-at       document-idle
-// @grant        unsafeWindow
-// @grant        GM_xmlhttpRequest
-// @grant        GM_setValue
-// @grant        GM_getValue
-// @grant        GM_deleteValue
-// @grant        GM_addValueChangeListener
-// @grant        GM_openInTab
-// @connect      api.hi-express.co
-// @connect      amazonaws.com
-// @connect      *.amazonaws.com
-// ==/UserScript==
-
+/* HX_OK */
 (function () {
   'use strict';
 
@@ -314,11 +295,15 @@
   new MutationObserver(() => { clearTimeout(timer); timer = setTimeout(inject, 200); })
     .observe(document.documentElement, { childList: true, subtree: true });
 
+
+  // =====================================================================
+  // جهة واتساب ويب
   // =====================================================================
   function hxWhatsApp() {
     const KEY = 'hx_wa_job', ALIVE = 'hx_wa_alive', MAP_KEY = 'hx_wa_map';
     const sleep = ms => new Promise(r => setTimeout(r, ms));
     const norm = s => (s || '').replace(/\s+/g, ' ').trim().normalize('NFC');
+    const visible = el => !!(el && el.getClientRects().length);
     let busy = false, lastId = null;
 
     setInterval(() => GM_setValue(ALIVE, Date.now()), 2000);
@@ -341,14 +326,55 @@
       return null;
     }
 
-    const searchBox = () =>
-      document.querySelector('#side div[contenteditable="true"][role="textbox"]') ||
-      document.querySelector('#side div[contenteditable="true"]');
-    const composer = () => document.querySelector('#main footer div[contenteditable="true"]');
+    function searchBox() {
+      const sels = [
+        '#side [contenteditable="true"]', '#side input',
+        'input[aria-label*="بحث"]', 'input[aria-label*="Search"]',
+        'input[placeholder*="البحث"]', 'input[placeholder*="Search"]',
+        '[contenteditable="true"][aria-label*="بحث"]', '[contenteditable="true"][aria-label*="البحث"]',
+        '[contenteditable="true"][aria-label*="Search"]', '[contenteditable="true"][data-tab="3"]',
+        '[role="textbox"][aria-label*="بحث"]', '[role="textbox"][aria-label*="البحث"]', '[role="textbox"][aria-label*="Search"]'
+      ];
+      for (const s of sels) {
+        const el = [...document.querySelectorAll(s)].find(e => visible(e) && !e.closest('footer') && !e.closest('#main'));
+        if (el) return el;
+      }
+      const all = [...document.querySelectorAll('input[type="text"], input:not([type]), [contenteditable="true"]')]
+        .filter(e => visible(e) && !e.closest('footer') && !e.closest('#main'));
+      all.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
+      return all.find(e => e.getBoundingClientRect().top < 250) || null;
+    }
+
+    const composer = () =>
+      document.querySelector('#main footer div[contenteditable="true"]') ||
+      document.querySelector('footer div[contenteditable="true"]') ||
+      document.querySelector('[data-testid="conversation-compose-box-input"]');
+
     const openedTitle = () => {
-      const h = document.querySelector('#main header span[title]');
-      return h ? norm(h.getAttribute('title')) : '';
+      const h = document.querySelector('#main header span[title]') ||
+                document.querySelector('[data-testid="conversation-header"] span[title]') ||
+                document.querySelector('#main header span[dir="auto"]');
+      return h ? norm(h.getAttribute('title') || h.textContent) : '';
     };
+
+    function click(el) {
+      ['mousedown', 'mouseup', 'click'].forEach(t =>
+        el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window })));
+    }
+
+    function setSearch(el, text) {
+      click(el);
+      el.focus();
+      if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+        const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set;
+        setter.call(el, text);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      } else {
+        document.execCommand('selectAll');
+        document.execCommand('delete');
+        if (text) document.execCommand('insertText', false, text);
+      }
+    }
 
     function pasteInto(el, o) {
       el.focus();
@@ -366,37 +392,36 @@
       return new File([arr], name, { type: mime });
     }
 
-    function click(el) {
-      ['mousedown', 'mouseup', 'click'].forEach(t =>
-        el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window })));
+    function titleSpans() {
+      const root = document.querySelector('#pane-side') || document.querySelector('#side') || document.body;
+      let list = [...root.querySelectorAll('span[title]')];
+      if (!list.length) list = [...root.querySelectorAll('span[dir="auto"]')];
+      return list.filter(s => !s.closest('#main') && !s.closest('footer') && (s.getAttribute('title') || s.textContent).trim());
+    }
+    function resultTitles() {
+      const set = new Set();
+      titleSpans().forEach(s => { const t = norm(s.getAttribute('title') || s.textContent); if (t) set.add(t); });
+      return [...set];
+    }
+
+    async function getSearchBox() {
+      const sb = await waitFor(searchBox, 60000);
+      if (!sb) {
+        console.log('[HX-WA] لم أجد مربع البحث. جرّب Inspect عليه وأرسل الـ HTML');
+        throw new Error('لم أجد مربع البحث (هل سجّلت الدخول لواتساب؟)');
+      }
+      return sb;
     }
 
     async function openChat(name) {
       if (openedTitle() === name) return;
-      const sb = await waitFor(searchBox, 60000);
-      if (!sb) throw new Error('لم أجد مربع البحث (هل سجّلت الدخول لواتساب؟)');
-      sb.focus();
-      document.execCommand('selectAll');
-      document.execCommand('delete');
-      document.execCommand('insertText', false, name);
-
-      const hit = await waitFor(() =>
-        [...document.querySelectorAll('#pane-side span[title], #pane-side span[dir="auto"]')]
-          .find(s => norm(s.getAttribute('title') || s.textContent) === name), 10000);
+      const sb = await getSearchBox();
+      setSearch(sb, name);
+      const hit = await waitFor(() => titleSpans().find(s => norm(s.getAttribute('title') || s.textContent) === name), 10000);
       if (!hit) throw new Error('لم أجد مجموعة باسم "' + name + '" بالضبط');
-
       click(hit.closest('[role="listitem"], [role="row"], [role="gridcell"]') || hit);
       const ok = await waitFor(() => openedTitle() === name, 8000);
       if (!ok) throw new Error('لم تُفتح المجموعة الصحيحة');
-    }
-
-    function resultTitles() {
-      const set = new Set();
-      document.querySelectorAll('#pane-side span[title]').forEach(s => {
-        const t = norm(s.getAttribute('title'));
-        if (t) set.add(t);
-      });
-      return [...set];
     }
 
     function choose(list, client) {
@@ -429,24 +454,27 @@
 
     async function resolveGroup(job) {
       if (job.group) return job.group;
+      const sb = await getSearchBox();
 
-      const sb = await waitFor(searchBox, 60000);
-      if (!sb) throw new Error('لم أجد مربع البحث (هل سجّلت الدخول لواتساب؟)');
-      sb.focus();
-      document.execCommand('selectAll');
-      document.execCommand('delete');
-      document.execCommand('insertText', false, job.client);
+      // نجرّب الاسم الكامل ثم كل جزء منه (مثل: Digital Think / Feel22)
+      const queries = [job.client];
+      job.client.split(/[\/|\\\-–,]+/).map(s => s.trim()).filter(s => s.length >= 3)
+        .forEach(s => { if (!queries.includes(s)) queries.push(s); });
 
-      await waitFor(() => resultTitles().length, 5000);
-      await sleep(700);
-      const all = resultTitles();
-      const low = job.client.toLowerCase();
-      const cands = all.filter(t => t.toLowerCase().includes(low));
-
-      let pick = null;
-      if (cands.length === 1) pick = cands[0];
-      else if (cands.length > 1 || all.length) pick = await choose(cands.length ? cands : all, job.client);
-      else throw new Error('لا توجد نتائج بحث للعميل "' + job.client + '"');
+      let pick = null, lastAll = [];
+      for (const q of queries) {
+        setSearch(sb, q);
+        await waitFor(() => resultTitles().length, 3000);
+        await sleep(700);
+        lastAll = resultTitles();
+        const cands = lastAll.filter(t => t.toLowerCase().includes(q.toLowerCase()));
+        if (cands.length === 1) { pick = cands[0]; break; }
+        if (cands.length > 1) { pick = await choose(cands, job.client); break; }
+      }
+      if (!pick) {
+        if (!lastAll.length) throw new Error('لا توجد نتائج بحث للعميل "' + job.client + '"');
+        pick = await choose(lastAll, job.client);
+      }
       if (!pick) throw new Error('لم يُحدَّد كروب');
 
       const m = GM_getValue(MAP_KEY, {});
