@@ -272,7 +272,7 @@
 
       const alive = Date.now() - GM_getValue(WA_ALIVE_KEY, 0) < 6000;
       if (alive) toast('أُرسل إلى تبويب واتساب، انتقل إليه ← ' + (group || client));
-      else { GM_openInTab('https://web.whatsapp.com/', { active: true }); toast('جاري فتح واتساب ← ' + (group || client)); }
+      else toast('لا يوجد تبويب واتساب نشط.\nحدّث (F5) تبويب واتساب المفتوح وسيُنفَّذ تلقائيًا', false);
     } catch (e) { log(e); toast(errMsg(e), false); }
     finally { sending = false; }
   }
