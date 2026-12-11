@@ -359,7 +359,7 @@
 
     function click(el) {
       ['mousedown', 'mouseup', 'click'].forEach(t =>
-        el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window })));
+        el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true })));
     }
 
     function setSearch(el, text) {
