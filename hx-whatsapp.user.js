@@ -1,0 +1,496 @@
+// ==UserScript==
+// @name         HX - عميل واتساب (مستقل)
+// @namespace    hx-whatsapp-local
+// @version      1.0
+// @description  زر "عميل واتساب" في مراجعة الحالة: يجهّز رسالة الطلب والصورة في كروب العميل
+// @match        https://admin.hi-express.co/*
+// @match        https://web.whatsapp.com/*
+// @run-at       document-idle
+// @grant        unsafeWindow
+// @grant        GM_xmlhttpRequest
+// @grant        GM_setValue
+// @grant        GM_getValue
+// @grant        GM_deleteValue
+// @grant        GM_addValueChangeListener
+// @grant        GM_openInTab
+// @connect      api.hi-express.co
+// @connect      amazonaws.com
+// @connect      *.amazonaws.com
+// ==/UserScript==
+
+(function () {
+  'use strict';
+
+  if (location.host === 'web.whatsapp.com') { hxWhatsApp(); return; }
+
+  const W = unsafeWindow;
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const log = (...a) => console.log('[HX-WA]', ...a);
+  const waNorm = s => clean(s).normalize('NFC');
+  const ck = s => waNorm(s).toLowerCase();
+
+  // استثناءات اختيارية (اسم العميل -> اسم الكروب). يمكن تركها فارغة
+  const WA_EXCEPTIONS = {};
+  const WA_JOB_KEY = 'hx_wa_job', WA_ALIVE_KEY = 'hx_wa_alive', WA_MAP_KEY = 'hx_wa_map';
+  const waMap = () => Object.assign({}, WA_EXCEPTIONS, GM_getValue(WA_MAP_KEY, {}));
+
+  // ---------- التقاط التوكن ومعرّفات الطلبات ----------
+  let AUTH = null;
+  const idMap = {};
+
+  function scan(o, depth) {
+    depth = depth || 0;
+    if (!o || typeof o !== 'object' || depth > 8) return;
+    if (Array.isArray(o)) { o.forEach(x => scan(x, depth + 1)); return; }
+    if (o.order_identifier) {
+      if (o.id && String(o.id).length >= 5) idMap[o.order_identifier] = o.id;
+      if (o.order_id) idMap[o.order_identifier] = o.order_id;
+    }
+    for (const k in o) scan(o[k], depth + 1);
+  }
+
+  const XP = W.XMLHttpRequest.prototype;
+  const _open = XP.open, _setH = XP.setRequestHeader;
+  XP.open = function (m, u) {
+    this._hxUrl = String(u || '');
+    this.addEventListener('load', () => {
+      try {
+        if (/api\.hi-express\.co/.test(this._hxUrl) && this.responseType !== 'blob' && this.responseType !== 'arraybuffer') {
+          scan(this.responseType === 'json' ? this.response : JSON.parse(this.responseText));
+        }
+      } catch (e) {}
+    });
+    return _open.apply(this, arguments);
+  };
+  XP.setRequestHeader = function (k, v) {
+    if (/^authorization$/i.test(k) && v) AUTH = v;
+    return _setH.apply(this, arguments);
+  };
+
+  const _fetch = W.fetch;
+  W.fetch = function (input, init) {
+    try {
+      const h = (init && init.headers) || (input && input.headers);
+      if (h) {
+        const a = typeof h.get === 'function' ? h.get('Authorization') : (h.Authorization || h.authorization);
+        if (a) AUTH = a;
+      }
+    } catch (e) {}
+    const p = _fetch.apply(this, arguments);
+    try {
+      const url = typeof input === 'string' ? input : (input && input.url) || '';
+      if (/api\.hi-express\.co/.test(url)) p.then(r => r.clone().json().then(scan).catch(() => {})).catch(() => {});
+    } catch (e) {}
+    return p;
+  };
+
+  function findToken() {
+    if (AUTH) return AUTH;
+    try {
+      for (const store of [W.localStorage, W.sessionStorage]) {
+        for (let i = 0; i < store.length; i++) {
+          const v = store.getItem(store.key(i)) || '';
+          const m = v.match(/eyJ[\w-]+\.[\w-]+\.[\w-]+/);
+          if (m) return 'Bearer ' + m[0];
+          if (/token/i.test(store.key(i)) && v.length > 20 && v.length < 3000) return 'Bearer ' + v.replace(/^"|"$/g, '');
+        }
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  // ---------- قراءة الواجهة ----------
+  function getValue(root, label) {
+    for (const el of root.querySelectorAll('p, span, div, td, th, label')) {
+      if (el.children.length === 0 && clean(el.textContent).replace(/[:：]$/, '') === label) {
+        let sib = el.nextElementSibling;
+        if (!sib && el.parentElement) sib = el.parentElement.nextElementSibling;
+        if (sib) return clean(sib.textContent);
+      }
+    }
+    return '';
+  }
+  const currentBtn = d => [...d.querySelectorAll('button')].find(b => /^[A-Z0-9]{3}\d{10,}$/.test(clean(b.textContent)));
+  const getBgh = d => { const b = currentBtn(d); return b ? clean(b.textContent) : ''; };
+  const getReason = d => getValue(d, 'السبب') || getValue(d, 'الحالة المبلغ عنها');
+
+  function fiberOrderId(dialog) {
+    const btn = currentBtn(dialog);
+    if (!btn) return null;
+    const key = Object.keys(btn).find(k => k.startsWith('__reactFiber$'));
+    let f = key && btn[key], d = 0;
+    while (f && d < 40) {
+      const p = f.memoizedProps || {};
+      for (const k in p) {
+        const v = p[k];
+        if (v && typeof v === 'object' && !Array.isArray(v)) {
+          if (v.order_id) return String(v.order_id);
+          if (v.order && v.order.id) return String(v.order.id);
+        }
+      }
+      if (p.orderId) return String(p.orderId);
+      if (p.order_id) return String(p.order_id);
+      f = f.return; d++;
+    }
+    return null;
+  }
+
+  function currentImgSrc(dialog) {
+    const imgs = [...dialog.querySelectorAll('img')];
+    const i = imgs.find(x => /amazonaws\.com/.test(x.src)) || imgs.sort((a, b) => b.naturalWidth - a.naturalWidth)[0];
+    return i ? i.src : '';
+  }
+
+  // ---------- جلب الطلب والصورة ----------
+  function gmGetJson(url, token) {
+    return new Promise((resolve, reject) => {
+      const headers = { Accept: 'application/json' };
+      if (token) headers.Authorization = token;
+      GM_xmlhttpRequest({
+        method: 'GET', url, headers, withCredentials: true,
+        onload: r => {
+          if (r.status !== 200) return reject(new Error('HTTP' + r.status));
+          try { resolve(JSON.parse(r.responseText)); } catch (e) { reject(new Error('JSON')); }
+        },
+        onerror: () => reject(new Error('NET'))
+      });
+    });
+  }
+  async function fetchOrder(id) {
+    const j = await gmGetJson('https://api.hi-express.co/api/v2/order/' + id, findToken());
+    return j && j.data && j.data[0];
+  }
+
+  async function getOrder(dialog, bgh) {
+    const id = idMap[bgh] || fiberOrderId(dialog);
+    if (!id) throw new Error('NOID');
+    let o = await fetchOrder(id);
+    if (!o) throw new Error('NODATA');
+    if (o.order_identifier !== bgh) {
+      const id2 = fiberOrderId(dialog);
+      o = id2 && String(id2) !== String(id) ? await fetchOrder(id2) : null;
+      if (!o || o.order_identifier !== bgh) throw new Error('MISMATCH');
+    }
+    return o;
+  }
+
+  const fmtMoney = n => Number(n || 0).toLocaleString('en-US') + ' د.ع';
+  function formatOrder(o) {
+    const L = [];
+    if (o.order_identifier)  L.push(o.order_identifier);
+    if (o.client_identifier) L.push(o.client_identifier);
+    L.push('');
+    L.push('الزبــــــــــون :');
+    if (o.customer_name)   L.push(o.customer_name);
+    if (o.customer_phone1) L.push(o.customer_phone1);
+    if (o.customer_phone2) L.push(o.customer_phone2);
+    L.push('');
+    L.push('معلومات التوصيل');
+    if (o.center_name) L.push('المركز: ' + o.center_name);
+    const area = [o.governance_name, o.city_name].filter(Boolean).join(' / ');
+    if (area) L.push('العنوان: ' + area);
+    if (o.delivery_address) L.push(o.delivery_address);
+    L.push('');
+    L.push('قيمة الطلب: ' + fmtMoney(o.order_value));
+    return L.join('\n');
+  }
+
+  function imageDataUrl(src) {
+    return new Promise((resolve, reject) => {
+      GM_xmlhttpRequest({
+        method: 'GET', url: src, responseType: 'blob',
+        onload: r => {
+          if (r.status !== 200) return reject(new Error('HTTP ' + r.status));
+          const u = URL.createObjectURL(r.response);
+          const img = new Image();
+          img.onload = () => {
+            const c = document.createElement('canvas');
+            c.width = img.naturalWidth; c.height = img.naturalHeight;
+            c.getContext('2d').drawImage(img, 0, 0);
+            const d = c.toDataURL('image/png');
+            URL.revokeObjectURL(u);
+            resolve(d);
+          };
+          img.onerror = () => reject(new Error('img load'));
+          img.src = u;
+        },
+        onerror: reject
+      });
+    });
+  }
+
+  // ---------- واجهة ----------
+  function toast(msg, ok = true) {
+    const t = document.createElement('div');
+    t.textContent = msg;
+    t.style.cssText = 'position:fixed;bottom:30px;left:50%;transform:translateX(-50%);z-index:999999;' +
+      'padding:10px 20px;border-radius:8px;color:#fff;font:14px sans-serif;max-width:90%;text-align:center;white-space:pre-line;' +
+      'background:' + (ok ? '#25a37b' : '#d9534f');
+    document.body.appendChild(t);
+    setTimeout(() => t.remove(), 3500);
+  }
+
+  function errMsg(e) {
+    const m = (e && e.message) || String(e);
+    if (m === 'NOID') return 'لم أجد معرّف الطلب';
+    if (m === 'NODATA') return 'فشل جلب بيانات الطلب';
+    if (m === 'MISMATCH') return 'البيانات لا تطابق الطلب الظاهر، أعد الضغط';
+    if (/^HTTP/.test(m)) return 'رفض الخادم (' + m + ')';
+    return 'خطأ: ' + m;
+  }
+
+  function forgetClient(dialog) {
+    const client = waNorm(getValue(dialog, 'العميل'));
+    if (!client) return toast('لم أجد اسم العميل', false);
+    const m = GM_getValue(WA_MAP_KEY, {});
+    delete m[ck(client)];
+    GM_setValue(WA_MAP_KEY, m);
+    toast('تم نسيان كروب "' + client + '". سيُسأل عنه في المرة القادمة');
+  }
+
+  let sending = false;
+  async function sendToWhatsApp(dialog) {
+    if (sending) return toast('جاري التجهيز...', false);
+    sending = true;
+    try {
+      const bgh = getBgh(dialog);
+      if (!bgh) return toast('لم أجد رقم الطلب', false);
+      const client = waNorm(getValue(dialog, 'العميل'));
+      if (!client) return toast('لم أجد اسم العميل في المراجعة', false);
+      const reason = getReason(dialog);
+      const src = currentImgSrc(dialog);
+
+      const o = await getOrder(dialog, bgh);
+      if (getBgh(dialog) !== bgh) throw new Error('تغيّر الطلب الظاهر، أعد الضغط');
+      const text = formatOrder(o) + (reason ? '\n\n' + reason : '');
+
+      let img = null;
+      if (src) { try { img = await imageDataUrl(src); } catch (e) { log('الصورة:', e.message); } }
+
+      const group = waMap()[ck(client)] || '';
+      GM_setValue(WA_JOB_KEY, { id: Date.now() + '-' + bgh, client, group, text, img, bgh, ts: Date.now() });
+
+      const alive = Date.now() - GM_getValue(WA_ALIVE_KEY, 0) < 6000;
+      if (alive) toast('أُرسل إلى تبويب واتساب، انتقل إليه ← ' + (group || client));
+      else { GM_openInTab('https://web.whatsapp.com/', { active: true }); toast('جاري فتح واتساب ← ' + (group || client)); }
+    } catch (e) { log(e); toast(errMsg(e), false); }
+    finally { sending = false; }
+  }
+
+  // نفس الشريط المشترك مع بقية السكربتات
+  function getBar(dialog) {
+    let bar = dialog.querySelector('[data-hx-bar]');
+    if (bar) return bar;
+    bar = document.createElement('div');
+    bar.setAttribute('data-hx-bar', '1');
+    bar.style.cssText = 'display:flex;flex-wrap:wrap;justify-content:center;gap:8px;padding:4px 16px;direction:rtl;';
+    const content = dialog.querySelector('.MuiDialogContent-root, [class*="DialogContent"]');
+    if (content) content.prepend(bar);
+    else if (dialog.firstElementChild) dialog.firstElementChild.appendChild(bar);
+    else return null;
+    return bar;
+  }
+
+  function inject() {
+    if (!document.body) return;
+    document.querySelectorAll('[role="dialog"]').forEach(dialog => {
+      if (!dialog.textContent.includes('مراجعة الحالة')) return;
+      const bar = getBar(dialog);
+      if (!bar || bar.querySelector('button[data-hx-wa]')) return;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = '💬 عميل واتساب';
+      b.title = 'كليك يمين: نسيان كروب هذا العميل';
+      b.setAttribute('data-hx-wa', '1');
+      b.style.cssText = 'margin:4px 0;padding:8px 14px;border:0;border-radius:6px;cursor:pointer;' +
+        'color:#fff;font-size:14px;background:#1ea952;order:5';
+      b.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); sendToWhatsApp(dialog); });
+      b.addEventListener('contextmenu', e => { e.preventDefault(); forgetClient(dialog); });
+      bar.appendChild(b);
+    });
+  }
+
+  let timer;
+  new MutationObserver(() => { clearTimeout(timer); timer = setTimeout(inject, 200); })
+    .observe(document.documentElement, { childList: true, subtree: true });
+
+  // =====================================================================
+  function hxWhatsApp() {
+    const KEY = 'hx_wa_job', ALIVE = 'hx_wa_alive', MAP_KEY = 'hx_wa_map';
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const norm = s => (s || '').replace(/\s+/g, ' ').trim().normalize('NFC');
+    let busy = false, lastId = null;
+
+    setInterval(() => GM_setValue(ALIVE, Date.now()), 2000);
+    GM_setValue(ALIVE, Date.now());
+
+    function toast(msg, ok = true, ms = 6000) {
+      if (!document.body) return;
+      const t = document.createElement('div');
+      t.textContent = msg;
+      t.style.cssText = 'position:fixed;top:20px;left:50%;transform:translateX(-50%);z-index:999999;' +
+        'padding:10px 20px;border-radius:8px;color:#fff;font:14px sans-serif;max-width:90%;text-align:center;white-space:pre-line;' +
+        'background:' + (ok ? '#1ea952' : '#d9534f');
+      document.body.appendChild(t);
+      setTimeout(() => t.remove(), ms);
+    }
+
+    async function waitFor(fn, ms) {
+      const end = Date.now() + (ms || 15000);
+      while (Date.now() < end) { const r = fn(); if (r) return r; await sleep(150); }
+      return null;
+    }
+
+    const searchBox = () =>
+      document.querySelector('#side div[contenteditable="true"][role="textbox"]') ||
+      document.querySelector('#side div[contenteditable="true"]');
+    const composer = () => document.querySelector('#main footer div[contenteditable="true"]');
+    const openedTitle = () => {
+      const h = document.querySelector('#main header span[title]');
+      return h ? norm(h.getAttribute('title')) : '';
+    };
+
+    function pasteInto(el, o) {
+      el.focus();
+      const dt = new DataTransfer();
+      if (o.text) dt.setData('text/plain', o.text);
+      if (o.file) dt.items.add(o.file);
+      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    }
+
+    function dataUrlToFile(url, name) {
+      const parts = url.split(',');
+      const mime = (parts[0].match(/:(.*?);/) || [])[1] || 'image/png';
+      const bin = atob(parts[1]), arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      return new File([arr], name, { type: mime });
+    }
+
+    function click(el) {
+      ['mousedown', 'mouseup', 'click'].forEach(t =>
+        el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window })));
+    }
+
+    async function openChat(name) {
+      if (openedTitle() === name) return;
+      const sb = await waitFor(searchBox, 60000);
+      if (!sb) throw new Error('لم أجد مربع البحث (هل سجّلت الدخول لواتساب؟)');
+      sb.focus();
+      document.execCommand('selectAll');
+      document.execCommand('delete');
+      document.execCommand('insertText', false, name);
+
+      const hit = await waitFor(() =>
+        [...document.querySelectorAll('#pane-side span[title], #pane-side span[dir="auto"]')]
+          .find(s => norm(s.getAttribute('title') || s.textContent) === name), 10000);
+      if (!hit) throw new Error('لم أجد مجموعة باسم "' + name + '" بالضبط');
+
+      click(hit.closest('[role="listitem"], [role="row"], [role="gridcell"]') || hit);
+      const ok = await waitFor(() => openedTitle() === name, 8000);
+      if (!ok) throw new Error('لم تُفتح المجموعة الصحيحة');
+    }
+
+    function resultTitles() {
+      const set = new Set();
+      document.querySelectorAll('#pane-side span[title]').forEach(s => {
+        const t = norm(s.getAttribute('title'));
+        if (t) set.add(t);
+      });
+      return [...set];
+    }
+
+    function choose(list, client) {
+      return new Promise(resolve => {
+        const box = document.createElement('div');
+        box.style.cssText = 'position:fixed;top:60px;left:50%;transform:translateX(-50%);z-index:999999;' +
+          'background:#fff;color:#111;border:2px solid #1ea952;border-radius:10px;padding:12px 14px;' +
+          'font:14px sans-serif;max-width:420px;direction:rtl;box-shadow:0 6px 20px rgba(0,0,0,.35)';
+        const h = document.createElement('div');
+        h.style.cssText = 'font-weight:bold;margin-bottom:8px';
+        h.textContent = 'اختر كروب العميل: ' + client;
+        box.appendChild(h);
+        const done = v => { box.remove(); resolve(v); };
+        list.slice(0, 8).forEach(t => {
+          const b = document.createElement('button');
+          b.textContent = t;
+          b.style.cssText = 'display:block;width:100%;margin:4px 0;padding:7px 10px;border:1px solid #ccc;' +
+            'border-radius:6px;background:#f5f5f5;cursor:pointer;text-align:right;font-size:14px';
+          b.onclick = () => done(t);
+          box.appendChild(b);
+        });
+        const x = document.createElement('button');
+        x.textContent = 'إلغاء';
+        x.style.cssText = 'margin-top:6px;padding:5px 12px;border:0;border-radius:6px;background:#eee;cursor:pointer';
+        x.onclick = () => done(null);
+        box.appendChild(x);
+        document.body.appendChild(box);
+      });
+    }
+
+    async function resolveGroup(job) {
+      if (job.group) return job.group;
+
+      const sb = await waitFor(searchBox, 60000);
+      if (!sb) throw new Error('لم أجد مربع البحث (هل سجّلت الدخول لواتساب؟)');
+      sb.focus();
+      document.execCommand('selectAll');
+      document.execCommand('delete');
+      document.execCommand('insertText', false, job.client);
+
+      await waitFor(() => resultTitles().length, 5000);
+      await sleep(700);
+      const all = resultTitles();
+      const low = job.client.toLowerCase();
+      const cands = all.filter(t => t.toLowerCase().includes(low));
+
+      let pick = null;
+      if (cands.length === 1) pick = cands[0];
+      else if (cands.length > 1 || all.length) pick = await choose(cands.length ? cands : all, job.client);
+      else throw new Error('لا توجد نتائج بحث للعميل "' + job.client + '"');
+      if (!pick) throw new Error('لم يُحدَّد كروب');
+
+      const m = GM_getValue(MAP_KEY, {});
+      m[job.client.toLowerCase()] = pick;
+      GM_setValue(MAP_KEY, m);
+      return pick;
+    }
+
+    async function run(job) {
+      toast('جاري تجهيز: ' + (job.group || job.client));
+      const group = await resolveGroup(job);
+      await openChat(group);
+      const c = await waitFor(composer, 10000);
+      if (!c) throw new Error('لم أجد خانة الكتابة');
+
+      if (job.img) {
+        pasteInto(c, { file: dataUrlToFile(job.img, 'status-' + Date.now() + '.png') });
+        const cap = await waitFor(() =>
+          [...document.querySelectorAll('div[contenteditable="true"]')]
+            .find(e => !e.closest('#side') && !e.closest('footer') && e.offsetParent), 10000);
+        if (!cap) throw new Error('لم تظهر نافذة الصورة');
+        pasteInto(cap, { text: job.text });
+        await sleep(200);
+        if (!cap.textContent.trim()) { cap.focus(); document.execCommand('insertText', false, job.text); }
+        cap.focus();
+      } else {
+        pasteInto(c, { text: job.text });
+        await sleep(200);
+        if (!c.textContent.trim()) { c.focus(); document.execCommand('insertText', false, job.text); }
+        c.focus();
+      }
+      toast('✅ ' + job.bgh + ' جاهز. اضغط Enter للإرسال');
+    }
+
+    async function handle(job) {
+      if (!job || busy || job.id === lastId) return;
+      if (Date.now() - job.ts > 90000) return;
+      busy = true; lastId = job.id;
+      try { await run(job); GM_deleteValue(KEY); }
+      catch (e) { toast('تعذر: ' + e.message, false, 10000); }
+      finally { busy = false; }
+    }
+
+    GM_addValueChangeListener(KEY, (n, o, v, remote) => { if (remote) handle(v); });
+    handle(GM_getValue(KEY, null));
+  }
+})();
