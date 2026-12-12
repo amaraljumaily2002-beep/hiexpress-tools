@@ -1,7 +1,7 @@
 /* HX_OK */
 (function () {
   'use strict';
-  console.log('[HX-WA] build 4');
+  console.log('[HX-WA] build 6');
 
   if (location.host === 'web.whatsapp.com') { hxWhatsApp(); return; }
 
@@ -296,9 +296,6 @@
   new MutationObserver(() => { clearTimeout(timer); timer = setTimeout(inject, 200); })
     .observe(document.documentElement, { childList: true, subtree: true });
 
-
-  // =====================================================================
-  // جهة واتساب ويب
   // =====================================================================
   function hxWhatsApp() {
     const KEY = 'hx_wa_job', ALIVE = 'hx_wa_alive', MAP_KEY = 'hx_wa_map';
@@ -307,14 +304,16 @@
     const visible = el => !!(el && el.getClientRects().length);
     let busy = false, lastId = null;
 
+    setTimeout(() => toast('HX-WA build 6 ✓', true, 2500), 1500);
     setInterval(() => GM_setValue(ALIVE, Date.now()), 2000);
     GM_setValue(ALIVE, Date.now());
 
     function toast(msg, ok = true, ms = 6000) {
       if (!document.body) return;
       const t = document.createElement('div');
+      t.setAttribute('data-hx-toast', '1');
       t.textContent = msg;
-      t.style.cssText = 'position:fixed;top:20px;left:50%;transform:translateX(-50%);z-index:999999;' +
+      t.style.cssText = 'position:fixed;top:80px;left:50%;transform:translateX(-50%);z-index:999999;' +
         'padding:10px 20px;border-radius:8px;color:#fff;font:14px sans-serif;max-width:90%;text-align:center;white-space:pre-line;' +
         'background:' + (ok ? '#1ea952' : '#d9534f');
       document.body.appendChild(t);
@@ -357,12 +356,20 @@
       return list[list.length - 1] || null;
     }
 
-    // هل المحادثة المفتوحة الآن هي المطلوبة؟ (نقرأ ترويسة المحادثة خارج القائمة الجانبية)
+    // مفتاح مطابقة مرن: يتجاهل المسافات والرموز وحالة الأحرف
+    const keyOf = x => (x || '').normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+
+    // هل اسم المجموعة ظاهر في ترويسة المحادثة المفتوحة (أعلى الصفحة وخارج القائمة الجانبية)؟
     function chatOpenWith(name) {
-      return [...document.querySelectorAll('header')]
-        .filter(h => !h.closest('#side'))
-        .some(h => [...h.querySelectorAll('span[title], span[dir="auto"]')]
-          .some(sp => norm(sp.getAttribute('title') || sp.textContent) === name));
+      const k = keyOf(name);
+      if (!k) return false;
+      return [...document.querySelectorAll('span, div, h1, h2')].some(e => {
+        if (e.closest('#side') || e.closest('[data-hx-toast]')) return false;
+        const r = e.getBoundingClientRect();
+        if (!r.width || r.top < 0 || r.top > 150) return false;
+        const t = keyOf(e.getAttribute('title') || e.textContent);
+        return t.includes(k) && t.length <= k.length + 6;
+      });
     }
 
     function click(el) {
@@ -400,6 +407,7 @@
       return new File([arr], name, { type: mime });
     }
 
+    const JUNK = new Set(['الكل', 'غير مقروء', 'المفضلة', 'المجموعات', 'all', 'unread', 'favorites', 'groups', 'مكالمة صوتية']);
     function resultItems() {
       const root = document.querySelector('#side') || document.body;
       const out = [], seen = new Set();
@@ -408,7 +416,7 @@
         let el = sp;
         while (el.parentElement && el.parentElement.tagName === 'SPAN') el = el.parentElement;
         const t = norm(el.getAttribute('title') || el.textContent);
-        if (!t || t.length > 120 || seen.has(t)) return;
+        if (!t || t.length > 120 || seen.has(t) || JUNK.has(t.toLowerCase())) return;
         seen.add(t);
         out.push({ title: t, el });
       });
@@ -426,14 +434,17 @@
     }
 
     async function openChat(name) {
-      if (chatOpenWith(name)) return;
+      if (chatOpenWith(name)) return true;
       const sb = await getSearchBox();
       setSearch(sb, name);
       const hit = await waitFor(() => { const r = resultItems().find(x => x.title === name); return r && r.el; }, 10000);
       if (!hit) throw new Error('لم أجد مجموعة باسم "' + name + '" بالضبط');
       click(hit.closest('[role="listitem"], [role="row"], [role="gridcell"]') || hit);
       const ok = await waitFor(() => chatOpenWith(name), 8000);
-      if (!ok) throw new Error('لم تُفتح المجموعة الصحيحة');
+      if (ok) return true;
+      console.log('[HX-WA] تعذر التحقق من ترويسة المحادثة للاسم:', name);
+      if (!composer()) throw new Error('لم تُفتح المجموعة الصحيحة');
+      return false;   // فُتحت محادثة لكن لم نستطع التأكد من اسمها
     }
 
     function choose(list, client) {
@@ -464,6 +475,46 @@
       });
     }
 
+    // يبحث ثم ينتظر ظهور نتيجة تحتوي النص فعلًا (لا يكتفي بوجود أي عنصر قديم)
+    async function searchAndCollect(sb, q) {
+      setSearch(sb, q);
+      const low = q.toLowerCase();
+      const ok = await waitFor(() => resultTitles().some(t => t.toLowerCase().includes(low)), 6000);
+      if (ok) await sleep(800);
+      return resultTitles();
+    }
+
+    function askQuery(client) {
+      return new Promise(resolve => {
+        const box = document.createElement('div');
+        box.style.cssText = 'position:fixed;top:60px;left:50%;transform:translateX(-50%);z-index:999999;' +
+          'background:#fff;color:#111;border:2px solid #1ea952;border-radius:10px;padding:12px 14px;' +
+          'font:14px sans-serif;width:380px;direction:rtl;box-shadow:0 6px 20px rgba(0,0,0,.35)';
+        const h = document.createElement('div');
+        h.style.cssText = 'font-weight:bold;margin-bottom:8px;white-space:pre-line';
+        h.textContent = 'لم أجد كروبًا يطابق: ' + client + '\nاكتب كلمة للبحث عنه:';
+        const inp = document.createElement('input');
+        inp.value = client;
+        inp.style.cssText = 'width:100%;padding:7px;border:1px solid #ccc;border-radius:6px;font-size:14px;box-sizing:border-box;direction:rtl';
+        const row = document.createElement('div');
+        row.style.cssText = 'margin-top:8px;display:flex;gap:8px';
+        const done = v => { box.remove(); resolve(v); };
+        const ok = document.createElement('button');
+        ok.textContent = 'بحث';
+        ok.style.cssText = 'padding:6px 16px;border:0;border-radius:6px;background:#1ea952;color:#fff;cursor:pointer';
+        ok.onclick = () => done(inp.value.trim());
+        const no = document.createElement('button');
+        no.textContent = 'إلغاء';
+        no.style.cssText = 'padding:6px 14px;border:0;border-radius:6px;background:#eee;cursor:pointer';
+        no.onclick = () => done(null);
+        inp.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') done(inp.value.trim()); });
+        row.appendChild(ok); row.appendChild(no);
+        box.appendChild(h); box.appendChild(inp); box.appendChild(row);
+        document.body.appendChild(box);
+        inp.focus(); inp.select();
+      });
+    }
+
     async function resolveGroup(job) {
       if (job.group) return job.group;
       const sb = await getSearchBox();
@@ -473,19 +524,23 @@
       job.client.split(/[\/|\\\-–,]+/).map(s => s.trim()).filter(s => s.length >= 3)
         .forEach(s => { if (!queries.includes(s)) queries.push(s); });
 
-      let pick = null, lastAll = [];
+      let pick = null;
       for (const q of queries) {
-        setSearch(sb, q);
-        await waitFor(() => resultTitles().length, 3000);
-        await sleep(1200);
-        lastAll = resultTitles();
-        const cands = lastAll.filter(t => t.toLowerCase().includes(q.toLowerCase()));
+        const titles = await searchAndCollect(sb, q);
+        const cands = titles.filter(t => t.toLowerCase().includes(q.toLowerCase()));
         if (cands.length === 1) { pick = cands[0]; break; }
         if (cands.length > 1) { pick = await choose(cands, job.client); break; }
       }
+
+      // لم نجد شيئًا: نسأل المستخدم عن كلمة بحث أخرى (مثلًا اسم العميل في واتساب يختلف عن النظام)
       if (!pick) {
-        if (!lastAll.length) throw new Error('لا توجد نتائج بحث للعميل "' + job.client + '"');
-        pick = await choose(lastAll, job.client);
+        const term = await askQuery(job.client);
+        if (!term) throw new Error('لم يُحدَّد كروب');
+        const titles = await searchAndCollect(sb, term);
+        const cands = titles.filter(t => t.toLowerCase().includes(term.toLowerCase()));
+        if (cands.length === 1) pick = cands[0];
+        else if (cands.length > 1 || titles.length) pick = await choose(cands.length ? cands : titles, job.client);
+        else throw new Error('لا توجد نتائج للبحث عن "' + term + '"');
       }
       if (!pick) throw new Error('لم يُحدَّد كروب');
 
@@ -498,7 +553,7 @@
     async function run(job) {
       toast('جاري تجهيز: ' + (job.group || job.client));
       const group = await resolveGroup(job);
-      await openChat(group);
+      const verified = await openChat(group);
       const c = await waitFor(composer, 10000);
       if (!c) throw new Error('لم أجد خانة الكتابة');
 
@@ -518,7 +573,8 @@
         if (!c.textContent.trim()) { c.focus(); document.execCommand('insertText', false, job.text); }
         c.focus();
       }
-      toast('✅ ' + job.bgh + ' جاهز. اضغط Enter للإرسال');
+      if (verified) toast('✅ ' + job.bgh + ' جاهز. اضغط Enter للإرسال');
+      else toast('⚠️ ' + job.bgh + ' جاهز، لكن تأكد أن المحادثة هي: ' + group + '\nثم اضغط Enter', false, 12000);
     }
 
     async function handle(job) {
