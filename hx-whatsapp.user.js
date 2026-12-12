@@ -1,6 +1,7 @@
 /* HX_OK */
 (function () {
   'use strict';
+  console.log('[HX-WA] build 3');
 
   if (location.host === 'web.whatsapp.com') { hxWhatsApp(); return; }
 
@@ -392,17 +393,21 @@
       return new File([arr], name, { type: mime });
     }
 
-    function titleSpans() {
-      const root = document.querySelector('#pane-side') || document.querySelector('#side') || document.body;
-      let list = [...root.querySelectorAll('span[title]')];
-      if (!list.length) list = [...root.querySelectorAll('span[dir="auto"]')];
-      return list.filter(s => !s.closest('#main') && !s.closest('footer') && (s.getAttribute('title') || s.textContent).trim());
+    function resultItems() {
+      const root = document.querySelector('#side') || document.body;
+      const out = [], seen = new Set();
+      root.querySelectorAll('span[title], span[dir="auto"]').forEach(sp => {
+        if (!visible(sp) || sp.closest('#main') || sp.closest('footer')) return;
+        let el = sp;
+        while (el.parentElement && el.parentElement.tagName === 'SPAN') el = el.parentElement;
+        const t = norm(el.getAttribute('title') || el.textContent);
+        if (!t || t.length > 120 || seen.has(t)) return;
+        seen.add(t);
+        out.push({ title: t, el });
+      });
+      return out;
     }
-    function resultTitles() {
-      const set = new Set();
-      titleSpans().forEach(s => { const t = norm(s.getAttribute('title') || s.textContent); if (t) set.add(t); });
-      return [...set];
-    }
+    function resultTitles() { return resultItems().map(x => x.title); }
 
     async function getSearchBox() {
       const sb = await waitFor(searchBox, 60000);
@@ -417,7 +422,7 @@
       if (openedTitle() === name) return;
       const sb = await getSearchBox();
       setSearch(sb, name);
-      const hit = await waitFor(() => titleSpans().find(s => norm(s.getAttribute('title') || s.textContent) === name), 10000);
+      const hit = await waitFor(() => { const r = resultItems().find(x => x.title === name); return r && r.el; }, 10000);
       if (!hit) throw new Error('لم أجد مجموعة باسم "' + name + '" بالضبط');
       click(hit.closest('[role="listitem"], [role="row"], [role="gridcell"]') || hit);
       const ok = await waitFor(() => openedTitle() === name, 8000);
@@ -465,7 +470,7 @@
       for (const q of queries) {
         setSearch(sb, q);
         await waitFor(() => resultTitles().length, 3000);
-        await sleep(700);
+        await sleep(1200);
         lastAll = resultTitles();
         const cands = lastAll.filter(t => t.toLowerCase().includes(q.toLowerCase()));
         if (cands.length === 1) { pick = cands[0]; break; }
