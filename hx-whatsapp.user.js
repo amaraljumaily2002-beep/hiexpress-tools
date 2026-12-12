@@ -1,7 +1,7 @@
 /* HX_OK */
 (function () {
   'use strict';
-  console.log('[HX-WA] build 3');
+  console.log('[HX-WA] build 4');
 
   if (location.host === 'web.whatsapp.com') { hxWhatsApp(); return; }
 
@@ -346,17 +346,24 @@
       return all.find(e => e.getBoundingClientRect().top < 250) || null;
     }
 
-    const composer = () =>
-      document.querySelector('#main footer div[contenteditable="true"]') ||
-      document.querySelector('footer div[contenteditable="true"]') ||
-      document.querySelector('[data-testid="conversation-compose-box-input"]');
+    function composer() {
+      const direct = document.querySelector('#main footer div[contenteditable="true"]') ||
+                     document.querySelector('footer div[contenteditable="true"]') ||
+                     document.querySelector('[data-testid="conversation-compose-box-input"]');
+      if (direct && visible(direct)) return direct;
+      // احتياط: أي خانة كتابة ظاهرة أسفل الصفحة خارج القائمة الجانبية
+      const list = [...document.querySelectorAll('[contenteditable="true"]')]
+        .filter(e => visible(e) && !e.closest('#side') && e.getBoundingClientRect().top > window.innerHeight * 0.55);
+      return list[list.length - 1] || null;
+    }
 
-    const openedTitle = () => {
-      const h = document.querySelector('#main header span[title]') ||
-                document.querySelector('[data-testid="conversation-header"] span[title]') ||
-                document.querySelector('#main header span[dir="auto"]');
-      return h ? norm(h.getAttribute('title') || h.textContent) : '';
-    };
+    // هل المحادثة المفتوحة الآن هي المطلوبة؟ (نقرأ ترويسة المحادثة خارج القائمة الجانبية)
+    function chatOpenWith(name) {
+      return [...document.querySelectorAll('header')]
+        .filter(h => !h.closest('#side'))
+        .some(h => [...h.querySelectorAll('span[title], span[dir="auto"]')]
+          .some(sp => norm(sp.getAttribute('title') || sp.textContent) === name));
+    }
 
     function click(el) {
       ['mousedown', 'mouseup', 'click'].forEach(t =>
@@ -419,13 +426,13 @@
     }
 
     async function openChat(name) {
-      if (openedTitle() === name) return;
+      if (chatOpenWith(name)) return;
       const sb = await getSearchBox();
       setSearch(sb, name);
       const hit = await waitFor(() => { const r = resultItems().find(x => x.title === name); return r && r.el; }, 10000);
       if (!hit) throw new Error('لم أجد مجموعة باسم "' + name + '" بالضبط');
       click(hit.closest('[role="listitem"], [role="row"], [role="gridcell"]') || hit);
-      const ok = await waitFor(() => openedTitle() === name, 8000);
+      const ok = await waitFor(() => chatOpenWith(name), 8000);
       if (!ok) throw new Error('لم تُفتح المجموعة الصحيحة');
     }
 
