@@ -1,7 +1,16 @@
 {
-  "call": true,
-  "copy": true,
-  "ticket": true,
-  "paste": true,
-  "ticketTab": true
+  "modules": [
+    { "n": "call",            "f": "call.js",             "early": true },
+    { "n": "copy",            "f": "copy.js",             "early": true },
+    { "n": "paste",           "f": "paste.js",            "early": true },
+    { "n": "ticket",          "f": "ticket.js",           "early": true },
+    { "n": "ticketTab",       "f": "ticketTab.js",        "early": true },
+    { "n": "notify",          "f": "notify-bg.js",        "early": true },
+    { "n": "pasteImage",      "f": "hx-paste-image.js" },
+    { "n": "whatsapp",        "f": "hx-whatsapp.user.js", "wa": true },
+    { "n": "reject",          "f": "reject-logger.js" },
+    { "n": "agentComplaints", "f": "agent-complaints.js" },
+    { "n": "ocr",             "f": "ocr.user.js" }
+  ],
+  "off": []
 }
