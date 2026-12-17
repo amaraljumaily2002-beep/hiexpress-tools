@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         HX All
 // @namespace    hi-express
-// @version      2.0
+// @version      2.1
 // @description  سكربت واحد يحمّل كل أدوات Hi-Express من GitHub
 // @match        https://admin.hi-express.co/*
 // @match        https://web.whatsapp.com/*
@@ -31,6 +31,20 @@
   const BASE = 'https://raw.githubusercontent.com/amaraljumaily2002-beep/hiexpress-tools/main/';
   const IS_WA = location.host === 'web.whatsapp.com';
 
+  const MODULES = [
+    { n: 'call',            f: 'call.js',              early: true },
+    { n: 'copy',            f: 'copy.js',              early: true },
+    { n: 'paste',           f: 'paste.js',             early: true },
+    { n: 'ticket',          f: 'ticket.js',            early: true },
+    { n: 'ticketTab',       f: 'ticketTab.js',         early: true },
+    { n: 'notify',          f: 'notify-bg.js',         early: true },
+    { n: 'pasteImage',      f: 'hx-paste-image.js' },
+    { n: 'whatsapp',        f: 'hx-whatsapp.user.js',  wa: true },
+    { n: 'reject',          f: 'reject-logger.js' },
+    { n: 'agentComplaints', f: 'agent-complaints.js' },
+    { n: 'ocr',             f: 'ocr.user.js' }
+  ].filter(m => (IS_WA ? m.wa : true));
+
   function get(f) {
     return new Promise((res, rej) => GM_xmlhttpRequest({
       method: 'GET', url: BASE + f + '?t=' + Date.now(),
@@ -40,13 +54,15 @@
     }));
   }
 
+  let ctl = GM_getValue('ctl', {}) || {};
+  const on = n => ctl[n] !== false;
+  const refreshCtl = () => get('control.json')
+    .then(t => { ctl = JSON.parse(t); GM_setValue('ctl', ctl); }).catch(() => {});
+
   const NAMES = ['GM_xmlhttpRequest', 'GM_getValue', 'GM_setValue', 'GM_deleteValue',
     'GM_addValueChangeListener', 'GM_removeValueChangeListener', 'GM_openInTab',
     'GM_registerMenuCommand', 'GM_setClipboard', 'unsafeWindow', 'window', 'XMLHttpRequest', 'HX'];
   const compile = src => new Function(...NAMES, src);
-
-  let ctl = GM_getValue('ctl2', null) || { modules: [], off: [] };
-  const on = n => !(ctl.off || []).includes(n);
 
   function run(m, src) {
     const HX = { on: () => on(m.n) };
@@ -63,41 +79,26 @@
     else window.addEventListener('load', cb);
   }
 
-  const started = {};
+  const ctlReady = refreshCtl();
 
-  function launch(m, src) {
-    if (started[m.n] || !on(m.n)) return;
-    started[m.n] = true;
-    m.early ? run(m, src) : ready(() => run(m, src));
-  }
-
-  function process(m) {
-    if (IS_WA && !m.wa) return;
+  MODULES.forEach(m => {
     const CK = 'code_' + m.n;
     const cached = GM_getValue(CK, '');
-    if (cached) launch(m, cached);
+    const start = src => { if (on(m.n)) (m.early ? run(m, src) : ready(() => run(m, src))); };
 
-    get(m.f).then(src => {
+    if (cached) start(cached);
+
+    Promise.all([ctlReady, get(m.f).catch(() => null)]).then(([, src]) => {
+      if (!src) return;
       try { compile(src); }
       catch (e) { console.error('[HX All] خطأ في', m.f, e); return; }
-      if (src !== cached) GM_setValue(CK, src);
-      if (!cached) launch(m, src);
-    }).catch(() => {});
-  }
+      if (src !== cached) {
+        GM_setValue(CK, src);
+        if (!cached) start(src);
+      }
+    });
+  });
 
-  // نشغّل فوراً من النسخة المخزّنة، ثم نحدّث
-  (ctl.modules || []).forEach(process);
-
-  function refreshCtl() {
-    return get('control.json').then(t => {
-      const j = JSON.parse(t);
-      ctl = j;
-      GM_setValue('ctl2', j);
-      (j.modules || []).forEach(m => { if (!started[m.n]) process(m); });
-    }).catch(() => {});
-  }
-
-  refreshCtl();
   setInterval(refreshCtl, 60000);
-  console.log('[HX All] 2.0');
+  console.log('[HX All] 2.1');
 })();
