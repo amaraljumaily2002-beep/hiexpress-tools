@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         HX All
 // @namespace    hi-express
-// @version      1.0
+// @version      1.1
 // @description  سكربت واحد يحمّل كل أدوات Hi-Express من GitHub
 // @match        https://admin.hi-express.co/*
 // @match        https://web.whatsapp.com/*
@@ -33,16 +33,17 @@
 
   // early = يعمل فوراً، وغيره يعمل بعد اكتمال تحميل الصفحة
   const MODULES = [
-    { n: 'call',       f: 'call.js',              early: true },
-    { n: 'copy',       f: 'copy.js',              early: true },
-    { n: 'paste',      f: 'paste.js',             early: true },
-    { n: 'ticket',     f: 'ticket.js',            early: true },
-    { n: 'ticketTab',  f: 'ticketTab.js',         early: true },
-    { n: 'notify',     f: 'notify-bg.js',         early: true },
-    { n: 'pasteImage', f: 'hx-paste-image.js' },
-    { n: 'whatsapp',   f: 'hx-whatsapp.user.js',  wa: true },
-    { n: 'reject',     f: 'reject-logger.js' },
-    { n: 'ocr',        f: 'ocr.user.js' }
+    { n: 'call',            f: 'call.js',              early: true },
+    { n: 'copy',            f: 'copy.js',              early: true },
+    { n: 'paste',           f: 'paste.js',             early: true },
+    { n: 'ticket',          f: 'ticket.js',            early: true },
+    { n: 'ticketTab',       f: 'ticketTab.js',         early: true },
+    { n: 'notify',          f: 'notify-bg.js',         early: true },
+    { n: 'pasteImage',      f: 'hx-paste-image.js' },
+    { n: 'whatsapp',        f: 'hx-whatsapp.user.js',  wa: true },
+    { n: 'reject',          f: 'reject-logger.js' },
+    { n: 'agentComplaints', f: 'agent-complaints.js' },
+    { n: 'ocr',             f: 'ocr.user.js' }
   ].filter(m => (IS_WA ? m.wa : true));
 
   function get(f) {
@@ -100,5 +101,5 @@
   });
 
   setInterval(refreshCtl, 60000);
-  console.log('[HX All] 1.0');
+  console.log('[HX All] 1.1');
 })();
