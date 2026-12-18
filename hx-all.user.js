@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         HX All
 // @namespace    hi-express
-// @version      2.1
+// @version      2.2
 // @description  سكربت واحد يحمّل كل أدوات Hi-Express من GitHub
 // @match        https://admin.hi-express.co/*
 // @match        https://web.whatsapp.com/*
@@ -21,15 +21,20 @@
 // @connect      script.google.com
 // @connect      script.googleusercontent.com
 // @connect      api.ocr.space
+// @connect      hi-express.s3.eu-central-1.amazonaws.com
+// @connect      amazonaws.com
 // @connect      *
+// @require      https://raw.githubusercontent.com/amaraljumaily2002-beep/hiexpress-tools/main/hx-whatsapp.user.js
 // @updateURL    https://raw.githubusercontent.com/amaraljumaily2002-beep/hiexpress-tools/main/hx-all.user.js
 // @downloadURL  https://raw.githubusercontent.com/amaraljumaily2002-beep/hiexpress-tools/main/hx-all.user.js
 // ==/UserScript==
 
 (function () {
   'use strict';
+  // واتساب ويب يمنع eval، ووحدته تُحمَّل عبر @require أعلاه، فلا نشغّل شيئاً هنا
+  if (location.host === 'web.whatsapp.com') { console.log('[HX All] 2.2 (wa)'); return; }
+
   const BASE = 'https://raw.githubusercontent.com/amaraljumaily2002-beep/hiexpress-tools/main/';
-  const IS_WA = location.host === 'web.whatsapp.com';
 
   const MODULES = [
     { n: 'call',            f: 'call.js',              early: true },
@@ -39,11 +44,10 @@
     { n: 'ticketTab',       f: 'ticketTab.js',         early: true },
     { n: 'notify',          f: 'notify-bg.js',         early: true },
     { n: 'pasteImage',      f: 'hx-paste-image.js' },
-    { n: 'whatsapp',        f: 'hx-whatsapp.user.js',  wa: true },
     { n: 'reject',          f: 'reject-logger.js' },
     { n: 'agentComplaints', f: 'agent-complaints.js' },
     { n: 'ocr',             f: 'ocr.user.js' }
-  ].filter(m => (IS_WA ? m.wa : true));
+  ];
 
   function get(f) {
     return new Promise((res, rej) => GM_xmlhttpRequest({
@@ -100,5 +104,5 @@
   });
 
   setInterval(refreshCtl, 60000);
-  console.log('[HX All] 2.1');
+  console.log('[HX All] 2.2');
 })();
