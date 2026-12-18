@@ -1,4 +1,5 @@
 /* HX_OK */
+if (location.host !== 'web.whatsapp.com' && location.host !== 'admin.hi-express.co') { throw 0; }
 (function () {
   'use strict';
   console.log('[HX-WA] build 6');
